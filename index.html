@@ -62,7 +62,7 @@
     </div>
     <div style="margin-bottom:12px;">
       <label>GitHub Personal Access Token (PAT)</label>
-      <input type="password" id="ghToken" placeholder="ghp_xxxxxxxxxxxx（需具备 repo 与 workflow 权限）" />
+      <input type="password" id="ghToken" placeholder="Fine-grained PAT：私有 API 仓库 Contents / Actions 读写权限" />
     </div>
     <div style="margin-bottom:16px;">
       <label>保险箱主密码（与仓库 Secrets 的 VAULT_PASSWORD 一致）</label>
@@ -120,7 +120,7 @@
           <textarea id="sendBody" rows="7" placeholder="请输入邮件正文内容..."></textarea>
         </div>
         <div style="margin-bottom:16px;">
-          <label>附件（单次总大小不超过 40 KB）</label>
+          <label>附件（单次总大小不超过 30 MiB；通过私有仓库临时传输并在任务结束后删除）</label>
           <input type="file" id="sendAttachments" multiple onchange="renderSelectedAttachments()" />
           <div id="selectedAttachments" style="font-size:12px; color:var(--muted); margin-top:6px;">未选择附件</div>
         </div>
@@ -476,11 +476,18 @@ async function dispatchWorkflowAndWait(payloadObj, { refresh = true } = {}) {
         }
         throw new Error(`${taskNames[payloadObj.task] || "云端任务"}失败${failedStep ? `：${failedStep}` : ""}。可在 GitHub Actions 查看日志。`);
       }
-      if (refresh && await loadVaultFromGitHub()) {
-        showToast(`${taskNames[payloadObj.task] || "云端任务"}已完成，数据已刷新。`, 6000);
-      } else {
-        showToast(`${taskNames[payloadObj.task] || "云端任务"}已完成。`, 6000);
+      if (refresh) {
+        try {
+          if (await loadVaultFromGitHub()) {
+            showToast(`${taskNames[payloadObj.task] || "云端任务"}已完成，数据已刷新。`, 6000);
+            return run;
+          }
+        } catch (err) {
+          showToast(`${taskNames[payloadObj.task] || "云端任务"}已成功，但刷新数据失败：${err.message}`, 10000);
+          return run;
+        }
       }
+      showToast(`${taskNames[payloadObj.task] || "云端任务"}已完成。`, 6000);
       return run;
     }
     showToast(`${taskNames[payloadObj.task] || "云端任务"}进行中，请稍候...`, 0);
@@ -626,14 +633,65 @@ function renderSelectedAttachments() {
   output.textContent = files.length
     ? `${files.map(file => file.name).join("、")}（${(totalBytes / 1024).toFixed(1)} KB）`
     : "未选择附件";
-  output.style.color = totalBytes > 40 * 1024 ? "var(--danger)" : "var(--muted)";
+  output.style.color = totalBytes > 30 * 1024 * 1024 ? "var(--danger)" : "var(--muted)";
 }
 
-async function encodeAttachment(file) {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let binary = "";
-  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
-  return { name: file.name, mime_type: file.type || "application/octet-stream", content: btoa(binary) };
+async function uploadTemporaryAttachments(files) {
+  const releaseResponse = await ghFetch("/releases", {
+    method: "POST",
+    body: JSON.stringify({
+      tag_name: `mailhub-upload-${crypto.randomUUID()}`,
+      name: "Temporary MailHub attachment upload",
+      draft: true,
+      prerelease: true
+    })
+  });
+  if (!releaseResponse.ok) {
+    throw new Error(`创建临时附件空间失败 (${releaseResponse.status})；PAT 需要私有仓库内容写入权限`);
+  }
+  const release = await releaseResponse.json();
+  const uploaded = [];
+  try {
+    for (let i = 0; i < files.length; i++) {
+      const currentFile = files[i];
+      const name = `${i + 1}-${currentFile.name.replace(/[\\/]/g, "_")}`;
+      const uploadUrl = `https://uploads.github.com/repos/${STATE.repo}/releases/${release.id}/assets?name=${encodeURIComponent(name)}`;
+      const response = await fetch(uploadUrl, {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${STATE.token}`,
+          "Accept": "application/vnd.github+json",
+          "Content-Type": currentFile.type || "application/octet-stream",
+          "X-GitHub-Api-Version": "2022-11-28"
+        },
+        body: await currentFile.arrayBuffer()
+      });
+      if (!response.ok) throw new Error(`上传附件“${currentFile.name}”失败 (${response.status})`);
+      const asset = await response.json();
+      uploaded.push({
+        asset_id: asset.id,
+        name: currentFile.name,
+        mime_type: currentFile.type || "application/octet-stream",
+        size: currentFile.size
+      });
+    }
+    return { release_id: release.id, attachments: uploaded };
+  } catch (err) {
+    await deleteTemporaryRelease(release.id);
+    throw err;
+  }
+}
+
+async function deleteTemporaryRelease(releaseId) {
+  if (!releaseId) return;
+  try {
+    const response = await ghFetch(`/releases/${releaseId}`, { method: "DELETE" });
+    if (!response.ok && response.status !== 404) {
+      showToast("临时附件清理失败；请在私有仓库 Releases 中删除 MailHub 临时草稿。", 12000);
+    }
+  } catch (err) {
+    showToast("临时附件清理失败；请在私有仓库 Releases 中删除 MailHub 临时草稿。", 12000);
+  }
 }
 
 function quickReply(sender, subject, accountId) {
@@ -664,13 +722,24 @@ async function triggerSendMail() {
   const files = Array.from(document.getElementById("sendAttachments").files || []);
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
   if (!to) return alert("请填写收件人邮箱");
-  if (totalBytes > 40 * 1024) return alert("附件总大小不能超过 40 KB，以满足 GitHub 工作流输入限制");
+  if (totalBytes > 30 * 1024 * 1024) return alert("附件总大小不能超过 30 MiB");
 
   const button = document.getElementById("sendMailButton");
   button.disabled = true;
+  let attachmentReleaseId = null;
   try {
-    const attachments = await Promise.all(files.map(encodeAttachment));
-    await dispatchWorkflow({ task: "send_mail", to, subject, body, force_account_id, attachments });
+    showToast(files.length ? "正在安全上传附件到私有仓库..." : "正在准备发信任务...", 0);
+    const upload = files.length ? await uploadTemporaryAttachments(files) : { release_id: null, attachments: [] };
+    attachmentReleaseId = upload.release_id;
+    await dispatchWorkflow({
+      task: "send_mail",
+      to,
+      subject,
+      body,
+      force_account_id,
+      attachment_release_id: upload.release_id,
+      attachments: upload.attachments
+    });
     document.getElementById("sendTo").value = "";
     document.getElementById("sendFromSelect").value = "";
     document.getElementById("sendSubject").value = "";
@@ -681,6 +750,7 @@ async function triggerSendMail() {
   } catch (err) {
     // Keep the composed message available so the user can retry after resolving the error.
   } finally {
+    if (attachmentReleaseId) await deleteTemporaryRelease(attachmentReleaseId);
     button.disabled = false;
   }
 }
