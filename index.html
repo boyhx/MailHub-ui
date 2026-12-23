@@ -398,7 +398,13 @@ async function refreshFromGitHub() {
     const fileInfo = await res.json();
     STATE.fileSha = fileInfo.sha;
 
-    const cleanB64 = fileInfo.content.replace(/\s/g, "");
+    const blobRes = await ghFetch(`/git/blobs/${fileInfo.sha}`);
+    if (!blobRes.ok) throw new Error(`读取保险箱二进制数据失败: ${blobRes.status}`);
+    const blobInfo = await blobRes.json();
+    if (blobInfo.encoding !== "base64" || typeof blobInfo.content !== "string") {
+      throw new Error("GitHub 返回的保险箱二进制格式无效");
+    }
+    const cleanB64 = blobInfo.content.replace(/\s/g, "");
     let binStr;
     try {
       binStr = atob(cleanB64);
