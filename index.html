@@ -654,17 +654,17 @@ async function uploadTemporaryAttachments(files) {
   try {
     for (let i = 0; i < files.length; i++) {
       const currentFile = files[i];
-      const name = `${i + 1}-${currentFile.name.replace(/[\\/]/g, "_")}`;
+      const name = `attachment-${i + 1}.bin`;
       const uploadUrl = `https://uploads.github.com/repos/${STATE.repo}/releases/${release.id}/assets?name=${encodeURIComponent(name)}`;
       const response = await fetch(uploadUrl, {
         method: "POST",
         headers: {
           "Authorization": `Bearer ${STATE.token}`,
           "Accept": "application/vnd.github+json",
-          "Content-Type": currentFile.type || "application/octet-stream",
+          "Content-Type": "application/octet-stream",
           "X-GitHub-Api-Version": "2022-11-28"
         },
-        body: await currentFile.arrayBuffer()
+        body: await encryptAttachment(currentFile)
       });
       if (!response.ok) throw new Error(`上传附件“${currentFile.name}”失败 (${response.status})`);
       const asset = await response.json();
@@ -680,6 +680,28 @@ async function uploadTemporaryAttachments(files) {
     await deleteTemporaryRelease(release.id);
     throw err;
   }
+}
+
+async function encryptAttachment(file) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(16));
+  const { signingKey, encryptionKey } = await deriveFernetKeys(STATE.password, salt);
+  const ciphertext = new Uint8Array(await crypto.subtle.encrypt(
+    { name: "AES-CBC", iv },
+    encryptionKey,
+    await file.arrayBuffer()
+  ));
+  const payload = new Uint8Array(25 + ciphertext.length);
+  payload[0] = 1;
+  new DataView(payload.buffer).setBigUint64(1, BigInt(Math.floor(Date.now() / 1000)));
+  payload.set(iv, 9);
+  payload.set(ciphertext, 25);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", signingKey, payload));
+  const encrypted = new Uint8Array(salt.length + payload.length + mac.length);
+  encrypted.set(salt);
+  encrypted.set(payload, salt.length);
+  encrypted.set(mac, salt.length + payload.length);
+  return encrypted;
 }
 
 async function deleteTemporaryRelease(releaseId) {
