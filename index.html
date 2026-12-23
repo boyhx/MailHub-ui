@@ -295,7 +295,11 @@ function showToast(msg, duration = 5000) {
 // 浏览器原生 Web Crypto API 兼容 Python Fernet 加解密
 // ==========================================
 function b64UrlToBytes(b64url) {
-  let b64 = b64url.replace(/-/g, '+').replace(/_/g, '/');
+  const clean = String(b64url).replace(/\s/g, "");
+  if (!/^[A-Za-z0-9_-]*={0,2}$/.test(clean)) {
+    throw new Error("保险箱文件编码无效");
+  }
+  let b64 = clean.replace(/-/g, '+').replace(/_/g, '/');
   while (b64.length % 4) b64 += '=';
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
@@ -320,8 +324,11 @@ async function deriveFernetKeys(password, salt) {
 }
 
 async function decryptVaultBytes(rawBytes, password) {
+  if (!(rawBytes instanceof Uint8Array) || rawBytes.length < 49) {
+    throw new Error("保险箱文件格式无效");
+  }
   const salt = rawBytes.slice(0, 16);
-  const tokenStr = new TextDecoder().decode(rawBytes.slice(16));
+  const tokenStr = new TextDecoder("utf-8", { fatal: true }).decode(rawBytes.slice(16)).trim();
   const tokenBytes = b64UrlToBytes(tokenStr);
   const { signingKey, encryptionKey } = await deriveFernetKeys(password, salt);
 
@@ -330,10 +337,23 @@ async function decryptVaultBytes(rawBytes, password) {
   const valid = await crypto.subtle.verify("HMAC", signingKey, hmac, payloadWithoutHmac);
   if (!valid) throw new Error("主密码错误或保险箱数据已被篡改！");
 
+  if (payloadWithoutHmac.length < 25 || payloadWithoutHmac[0] !== 0x80) {
+    throw new Error("保险箱令牌格式无效");
+  }
   const iv = payloadWithoutHmac.slice(9, 25);
   const ciphertext = payloadWithoutHmac.slice(25);
   const plainBuf = await crypto.subtle.decrypt({ name: "AES-CBC", iv }, encryptionKey, ciphertext);
-  return JSON.parse(new TextDecoder().decode(plainBuf));
+  const padded = new Uint8Array(plainBuf);
+  if (padded.length === 0) throw new Error("保险箱数据为空");
+  const paddingLength = padded[padded.length - 1];
+  if (paddingLength < 1 || paddingLength > 16 || padded.length % 16 !== 0) {
+    throw new Error("保险箱数据填充格式无效");
+  }
+  for (let i = padded.length - paddingLength; i < padded.length; i++) {
+    if (padded[i] !== paddingLength) throw new Error("保险箱数据填充格式无效");
+  }
+  const plain = padded.slice(0, padded.length - paddingLength);
+  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(plain));
 }
 
 // ==========================================
@@ -375,7 +395,11 @@ async function refreshFromGitHub() {
     const fileInfo = await res.json();
     STATE.fileSha = fileInfo.sha;
 
-    const cleanB64 = fileInfo.content.replace(/\n/g, '');
+    if (fileInfo.encoding !== "base64") throw new Error("保险箱文件编码格式不受支持");
+    const cleanB64 = fileInfo.content.replace(/\s/g, "");
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(cleanB64)) {
+      throw new Error("保险箱 Base64 编码无效");
+    }
     const binStr = atob(cleanB64);
     const bytes = new Uint8Array(binStr.length);
     for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
