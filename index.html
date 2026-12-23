@@ -86,7 +86,7 @@
       <div class="card" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
         <div>
           <strong>按需巡检收信</strong>
-          <div style="font-size:12px; color:var(--muted);">点击后云端将按顺序检查所有邮箱未读信件、存档正文，并对未回复的真人邮件自动回 OK</div>
+          <div id="inboxHelp" style="font-size:12px; color:var(--muted);">按顺序检查邮箱未读邮件、存档正文，并对未回复的真人邮件自动回 OK</div>
         </div>
         <div style="display:flex; gap:8px;">
           <button class="secondary" onclick="refreshFromGitHub()">刷新数据</button>
@@ -243,7 +243,7 @@
         <h3>三级代理默认配置 & 自动回复 OK 设置</h3>
         <div class="row">
           <div class="col">
-            <label>全局默认代理（所有未单独设代理的账号默认走此通道）</label>
+            <label id="globalProxyLabel">全局默认代理（所有未单独设代理的账号默认走此通道）</label>
             <input type="text" id="setGlobalProxy" placeholder="例如：http://user:pass@ip:port（留空为直连）" />
           </div>
           <div class="col">
@@ -269,6 +269,16 @@
           </div>
         </div>
         <button onclick="saveSettingsToCloud()">保存所有设置到加密保险箱</button>
+        <button id="exportBackupButton" class="secondary hidden" onclick="exportDesktopBackup()">导出本机加密保险箱备份</button>
+        <div id="cloudBackupControls" class="hidden" style="margin-top:16px; border-top:1px solid var(--border); padding-top:16px;">
+          <strong>可选：更新现有私有仓库加密备份</strong>
+          <p style="font-size:12px; color:var(--muted);">只上传加密保险箱；PAT 仅用于本次操作，不会保存。</p>
+          <label>仓库（owner/repository）</label>
+          <input type="text" id="desktopBackupRepo" value="boyhx/MailHub-api" />
+          <label style="margin-top:8px;">Fine-grained PAT（Contents 读写权限）</label>
+          <input type="password" id="desktopBackupToken" autocomplete="off" />
+          <button class="secondary" style="margin-top:10px;" onclick="backupDesktopVault()">更新私有仓库备份</button>
+        </div>
       </div>
 
       <div class="card">
@@ -289,6 +299,8 @@
 <script>
 let STATE = { repo: "", token: "", password: "", vaultData: null, fileSha: null };
 let WORKFLOW_RUNNING = false;
+let DESKTOP_MODE = false;
+let DESKTOP_ATTACHMENTS = [];
 
 function showToast(msg, duration = 5000) {
   const el = document.getElementById("statusToast");
@@ -382,6 +394,16 @@ async function unlockVault() {
 }
 
 async function refreshFromGitHub() {
+  if (DESKTOP_MODE) {
+    const state = await window.pywebview.api.get_state();
+    if (!state.unlocked) {
+      showDesktopSetup(state);
+      return;
+    }
+    STATE.vaultData = state.vault_data;
+    showUnlockedVault();
+    return;
+  }
   showToast("正在从 GitHub 私有仓库拉取加密保险箱...", 0);
   try {
     const loaded = await loadVaultFromGitHub();
@@ -398,6 +420,13 @@ async function refreshFromGitHub() {
 }
 
 async function loadVaultFromGitHub() {
+  if (DESKTOP_MODE) {
+    const state = await window.pywebview.api.get_state();
+    if (!state.unlocked) return false;
+    STATE.vaultData = state.vault_data;
+    showUnlockedVault();
+    return true;
+  }
   const res = await ghFetch(`/contents/vault.dat?ref=main&t=${Date.now()}`);
   if (res.status === 404) return false;
   if (!res.ok) throw new Error(`GitHub API 错误: ${res.status}`);
@@ -420,12 +449,156 @@ async function loadVaultFromGitHub() {
   for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
 
   STATE.vaultData = await decryptVaultBytes(bytes, STATE.password);
+  showUnlockedVault();
+  return true;
+}
+
+function showUnlockedVault() {
   document.getElementById("unlockView").classList.add("hidden");
   document.getElementById("mainView").classList.remove("hidden");
   document.getElementById("headerActions").classList.remove("hidden");
   renderAll();
-  return true;
 }
+
+function showDesktopSetup(status) {
+  document.getElementById("mainView").classList.add("hidden");
+  document.getElementById("headerActions").classList.add("hidden");
+  const unlock = document.getElementById("unlockView");
+  unlock.classList.remove("hidden");
+  unlock.innerHTML = `
+    <h3>MailHub 本机加密保险箱</h3>
+    <p style="font-size:13px; color:var(--muted);">保险箱保存在本机并加密。应用运行期间刷新窗口无需重新输入密码；退出应用后需重新解锁。</p>
+    ${status.has_vault ? `
+      <div style="margin:16px 0;">
+        <label>保险箱主密码</label>
+        <input type="password" id="desktopPassword" autocomplete="current-password" placeholder="输入主密码" />
+        <button style="width:100%; margin-top:10px;" onclick="desktopUnlock()">解锁本机保险箱</button>
+      </div>
+    ` : ""}
+    <details style="margin-top:16px;">
+      <summary style="cursor:pointer;">${status.has_vault ? "从现有私有仓库重新导入" : "从现有私有仓库导入保险箱"}</summary>
+      <div style="margin-top:12px;">
+        <label>私有仓库（owner/repository）</label>
+        <input type="text" id="desktopRepo" value="boyhx/MailHub-api" />
+        <label style="margin-top:10px;">GitHub Fine-grained PAT（仅用于首次导入）</label>
+        <input type="password" id="desktopToken" autocomplete="off" placeholder="需对私有 API 仓库有 Contents 读取权限" />
+        <label style="margin-top:10px;">保险箱主密码</label>
+        <input type="password" id="desktopImportPassword" autocomplete="current-password" placeholder="与现有 VAULT_PASSWORD 相同" />
+        <button class="secondary" style="width:100%; margin-top:10px;" onclick="desktopImportVault()">下载并导入私有保险箱</button>
+      </div>
+    </details>
+    ${!status.has_vault ? `
+      <details style="margin-top:16px;">
+        <summary style="cursor:pointer;">创建新的本机保险箱</summary>
+        <div style="margin-top:12px;">
+          <label>新主密码（至少 12 个字符，请妥善备份）</label>
+          <input type="password" id="desktopNewPassword" autocomplete="new-password" />
+          <button class="secondary" style="width:100%; margin-top:10px;" onclick="desktopCreateVault()">创建并解锁</button>
+        </div>
+      </details>
+    ` : ""}
+    <p style="font-size:12px; color:var(--muted); margin-top:18px;">数据目录：${escapeHtml(status.data_dir || "")}</p>
+  `;
+}
+
+async function initializeDesktop() {
+  if (!window.pywebview?.api) return;
+  if (DESKTOP_MODE) return;
+  DESKTOP_MODE = true;
+  document.getElementById("inboxHelp").textContent = "在本机顺序检查已配置邮箱；登录状态保存在本机加密保险箱中。";
+  document.getElementById("globalProxyLabel").textContent = "本机默认代理（所有未单独设置代理的邮箱使用此代理）";
+  document.getElementById("exportBackupButton").classList.remove("hidden");
+  document.getElementById("cloudBackupControls").classList.remove("hidden");
+  const fileInput = document.getElementById("sendAttachments");
+  fileInput.parentElement.innerHTML = `
+    <label>附件（单次总大小最多 30 MiB；附件直接从本机交给邮箱）</label>
+    <button type="button" class="secondary" onclick="chooseDesktopAttachments()">从电脑选择附件</button>
+    <div id="selectedAttachments" style="font-size:12px; color:var(--muted); margin-top:6px;">未选择附件</div>
+  `;
+  const status = await window.pywebview.api.get_status();
+  const state = await window.pywebview.api.get_state();
+  if (state.unlocked) {
+    STATE.vaultData = state.vault_data;
+    showUnlockedVault();
+  } else {
+    showDesktopSetup(status);
+  }
+}
+
+async function desktopUnlock() {
+  try {
+    const password = document.getElementById("desktopPassword").value;
+    STATE.vaultData = await window.pywebview.api.unlock_vault(password);
+    STATE.password = password;
+    showUnlockedVault();
+    showToast("本机保险箱已解锁。", 3000);
+  } catch (err) {
+    showToast("解锁失败：" + err.message, 8000);
+  }
+}
+
+async function desktopCreateVault() {
+  try {
+    const password = document.getElementById("desktopNewPassword").value;
+    STATE.vaultData = await window.pywebview.api.create_vault(password);
+    STATE.password = password;
+    showUnlockedVault();
+    showToast("本机保险箱已创建并解锁。", 5000);
+  } catch (err) {
+    showToast("创建失败：" + err.message, 8000);
+  }
+}
+
+async function desktopImportVault() {
+  try {
+    const repo = document.getElementById("desktopRepo").value.trim();
+    const token = document.getElementById("desktopToken").value.trim();
+    const password = document.getElementById("desktopImportPassword").value;
+    STATE.vaultData = await window.pywebview.api.import_cloud_vault(repo, token, password);
+    STATE.password = password;
+    document.getElementById("desktopToken").value = "";
+    showUnlockedVault();
+    showToast("保险箱已导入到本机。GitHub 上的加密备份未修改。", 6000);
+  } catch (err) {
+    showToast("导入失败：" + err.message, 10000);
+  }
+}
+
+async function chooseDesktopAttachments() {
+  try {
+    DESKTOP_ATTACHMENTS = await window.pywebview.api.choose_attachments();
+    renderSelectedAttachments();
+  } catch (err) {
+    showToast("选择附件失败：" + err.message, 8000);
+  }
+}
+
+async function exportDesktopBackup() {
+  try {
+    const path = await window.pywebview.api.export_encrypted_backup();
+    if (path) showToast("已导出加密保险箱备份。", 5000);
+  } catch (err) {
+    showToast("导出备份失败：" + err.message, 8000);
+  }
+}
+
+async function backupDesktopVault() {
+  const repo = document.getElementById("desktopBackupRepo").value.trim();
+  const tokenField = document.getElementById("desktopBackupToken");
+  const token = tokenField.value;
+  if (!token) return alert("请输入 Fine-grained PAT");
+  try {
+    await window.pywebview.api.backup_cloud_vault(repo, token);
+    showToast("本机保险箱已加密备份到私有仓库。", 6000);
+  } catch (err) {
+    showToast("云端备份失败：" + err.message, 10000);
+  } finally {
+    tokenField.value = "";
+  }
+}
+
+window.addEventListener("pywebviewready", initializeDesktop);
+if (window.pywebview?.api) initializeDesktop();
 
 async function getWorkflowRuns() {
   const res = await ghFetch("/actions/workflows/mail_runner.yml/runs?branch=main&event=workflow_dispatch&per_page=20");
@@ -503,9 +676,16 @@ async function dispatchWorkflow(payloadObj, options = {}) {
   const previousDisabled = buttons.map(button => button.disabled);
   buttons.forEach(button => { button.disabled = true; });
   try {
+    if (DESKTOP_MODE) {
+      showToast("正在本机执行任务...", 0);
+      STATE.vaultData = await window.pywebview.api.run_task(payloadObj);
+      renderAll();
+      showToast("本机任务已完成，数据已更新。", 5000);
+      return STATE.vaultData;
+    }
     return await dispatchWorkflowAndWait(payloadObj, options);
   } catch (err) {
-    showToast("云端操作失败：" + err.message, 10000);
+    showToast(`${DESKTOP_MODE ? "本机" : "云端"}操作失败：${err.message}`, 10000);
     throw err;
   } finally {
     buttons.forEach((button, index) => { button.disabled = previousDisabled[index]; });
@@ -513,7 +693,16 @@ async function dispatchWorkflow(payloadObj, options = {}) {
   }
 }
 
-function lockVault() {
+async function lockVault() {
+  if (DESKTOP_MODE) {
+    await window.pywebview.api.lock_vault();
+    STATE.vaultData = null;
+    STATE.password = "";
+    DESKTOP_ATTACHMENTS = [];
+    showDesktopSetup(await window.pywebview.api.get_status());
+    showToast("本机保险箱已锁定。", 3000);
+    return;
+  }
   location.reload();
 }
 
@@ -540,7 +729,7 @@ function renderAll() {
       <div class="mail-item">
         <div style="display:flex; justify-content:space-between; margin-bottom:6px;">
           <div>
-            <span class="badge route">${m.account_label}</span>
+            <span class="badge route">${escapeHtml(m.account_label)}</span>
             <strong style="margin-left:8px;">${escapeHtml(m.subject)}</strong>
             ${m.auto_replied ? `<span class="badge ok" style="margin-left:6px;">已自动回复 OK</span>` : ''}
           </div>
@@ -549,14 +738,14 @@ function renderAll() {
         <div style="font-size:13px; color:var(--muted); margin-bottom:6px;">发件人：${escapeHtml(m.sender)}</div>
         <div style="font-size:13px; color:#cbd5e1; white-space:pre-wrap; max-height:100px; overflow:hidden;">${escapeHtml(m.snippet)}</div>
         <div style="margin-top:8px;">
-          <button class="secondary" style="padding:4px 10px; font-size:12px;" onclick="quickReply('${escapeHtml(m.sender)}', '${escapeHtml(m.subject)}', '${m.account_id}')">原路回复</button>
+          <button class="secondary" style="padding:4px 10px; font-size:12px;" data-sender="${escapeHtml(m.sender)}" data-subject="${escapeHtml(m.subject)}" data-account-id="${escapeHtml(m.account_id)}" onclick="quickReply(this.dataset.sender, this.dataset.subject, this.dataset.accountId)">原路回复</button>
         </div>
       </div>
     `).join("");
 
   // 2. 渲染下拉选项
   const accs = d.accounts || [];
-  const accOptions = accs.map(a => `<option value="${a.id}">${escapeHtml(a.label)} (${a.brand})</option>`).join("");
+  const accOptions = accs.map(a => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.label)} (${escapeHtml(a.brand)})</option>`).join("");
   document.getElementById("sendFromSelect").innerHTML = `<option value="">-- 自动按路由规则匹配 --</option>` + accOptions;
   document.getElementById("ruleAccountSelect").innerHTML = accOptions;
   document.getElementById("setDefaultAccount").innerHTML = accOptions;
@@ -566,11 +755,11 @@ function renderAll() {
   document.getElementById("accountsTableBody").innerHTML = accs.map(a => `
     <tr>
       <td><strong>${escapeHtml(a.label)}</strong></td>
-      <td>${a.brand}</td>
+      <td>${escapeHtml(a.brand)}</td>
       <td>${escapeHtml(a.email)}</td>
       <td>${a.proxy ? '独立代理' : '继承全局代理'}</td>
       <td><span class="badge ${String(a.status || "").startsWith("error:") ? "" : "ok"}">${escapeHtml(a.status || '待验证')}</span><br><small style="color:var(--muted);">${escapeHtml(a.last_active || '')}</small></td>
-      <td><button class="danger" style="padding:4px 10px; font-size:12px;" onclick="deleteAccount('${a.id}')">删除</button></td>
+      <td><button class="danger" style="padding:4px 10px; font-size:12px;" data-account-id="${escapeHtml(a.id)}" onclick="deleteAccount(this.dataset.accountId)">删除</button></td>
     </tr>
   `).join("");
 
@@ -626,9 +815,17 @@ function previewRoute() {
 }
 
 function renderSelectedAttachments() {
-  const input = document.getElementById("sendAttachments");
   const output = document.getElementById("selectedAttachments");
-  const files = Array.from(input.files || []);
+  if (!output) return;
+  if (DESKTOP_MODE) {
+    const totalBytes = DESKTOP_ATTACHMENTS.reduce((sum, file) => sum + file.size, 0);
+    output.textContent = DESKTOP_ATTACHMENTS.length
+      ? `${DESKTOP_ATTACHMENTS.map(file => file.name).join("、")}（${(totalBytes / 1024 / 1024).toFixed(2)} MiB）`
+      : "未选择附件";
+    output.style.color = totalBytes > 30 * 1024 * 1024 ? "var(--danger)" : "var(--muted)";
+    return;
+  }
+  const files = Array.from(document.getElementById("sendAttachments")?.files || []);
   const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
   output.textContent = files.length
     ? `${files.map(file => file.name).join("、")}（${(totalBytes / 1024).toFixed(1)} KB）`
@@ -741,8 +938,10 @@ async function triggerSendMail() {
   const subject = document.getElementById("sendSubject").value.trim();
   const body = document.getElementById("sendBody").value;
   const force_account_id = document.getElementById("sendFromSelect").value;
-  const files = Array.from(document.getElementById("sendAttachments").files || []);
-  const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+  const files = DESKTOP_MODE ? [] : Array.from(document.getElementById("sendAttachments").files || []);
+  const totalBytes = DESKTOP_MODE
+    ? DESKTOP_ATTACHMENTS.reduce((sum, file) => sum + file.size, 0)
+    : files.reduce((sum, file) => sum + file.size, 0);
   if (!to) return alert("请填写收件人邮箱");
   if (totalBytes > 30 * 1024 * 1024) return alert("附件总大小不能超过 30 MiB");
 
@@ -750,6 +949,24 @@ async function triggerSendMail() {
   button.disabled = true;
   let attachmentReleaseId = null;
   try {
+    if (DESKTOP_MODE) {
+      await dispatchWorkflow({
+        task: "send_mail",
+        to,
+        subject,
+        body,
+        force_account_id,
+        attachment_ids: DESKTOP_ATTACHMENTS.map(({ id }) => ({ id }))
+      });
+      DESKTOP_ATTACHMENTS = [];
+      document.getElementById("sendTo").value = "";
+      document.getElementById("sendFromSelect").value = "";
+      document.getElementById("sendSubject").value = "";
+      document.getElementById("sendBody").value = "";
+      renderSelectedAttachments();
+      document.getElementById("routeHint").innerHTML = "";
+      return;
+    }
     showToast(files.length ? "正在安全上传附件到私有仓库..." : "正在准备发信任务...", 0);
     const upload = files.length ? await uploadTemporaryAttachments(files) : { release_id: null, attachments: [] };
     attachmentReleaseId = upload.release_id;
