@@ -340,7 +340,7 @@ async function decryptVaultBytes(rawBytes, password) {
 // GitHub REST API 交互
 // ==========================================
 async function ghFetch(path, options = {}) {
-  const res = await fetch(`https://github.com{STATE.repo}${path}`, {
+  const res = await fetch(`https://api.github.com/repos/${STATE.repo}${path}`, {
     ...options,
     headers: {
       "Authorization": `Bearer ${STATE.token}`,
@@ -359,7 +359,6 @@ async function unlockVault() {
   if (!repo || !token || !password) return alert("请完整填写仓库名、PAT 和主密码");
 
   STATE = { repo, token, password, vaultData: null, fileSha: null };
-  sessionStorage.setItem("mh_session", JSON.stringify({ repo, token, password }));
   await refreshFromGitHub();
 }
 
@@ -409,7 +408,6 @@ async function dispatchWorkflow(payloadObj) {
 }
 
 function lockVault() {
-  sessionStorage.removeItem("mh_session");
   location.reload();
 }
 
@@ -605,18 +603,17 @@ async function resetReplied(fp) {
 }
 
 function escapeHtml(str) {
-  return String(str || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 window.onload = () => {
-  const saved = sessionStorage.getItem("mh_session");
-  if (saved) {
-    const obj = JSON.parse(saved);
-    document.getElementById("ghRepo").value = obj.repo;
-    document.getElementById("ghToken").value = obj.token;
-    document.getElementById("masterPwd").value = obj.password;
-    unlockVault();
-  }
+  // Credentials intentionally remain in memory only. Reloading the page
+  // requires the user to enter the repository, PAT, and master password again.
 };
 </script>
 </body>
