@@ -296,12 +296,15 @@ function showToast(msg, duration = 5000) {
 // ==========================================
 function b64UrlToBytes(b64url) {
   const clean = String(b64url).replace(/\s/g, "");
-  if (!/^[A-Za-z0-9_-]*={0,2}$/.test(clean)) {
-    throw new Error("保险箱文件编码无效");
-  }
+  if (!clean) throw new Error("保险箱令牌为空");
   let b64 = clean.replace(/-/g, '+').replace(/_/g, '/');
   while (b64.length % 4) b64 += '=';
-  const bin = atob(b64);
+  let bin;
+  try {
+    bin = atob(b64);
+  } catch (err) {
+    throw new Error("保险箱令牌 Base64 编码无效");
+  }
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return bytes;
@@ -395,12 +398,13 @@ async function refreshFromGitHub() {
     const fileInfo = await res.json();
     STATE.fileSha = fileInfo.sha;
 
-    if (fileInfo.encoding !== "base64") throw new Error("保险箱文件编码格式不受支持");
     const cleanB64 = fileInfo.content.replace(/\s/g, "");
-    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(cleanB64)) {
-      throw new Error("保险箱 Base64 编码无效");
+    let binStr;
+    try {
+      binStr = atob(cleanB64);
+    } catch (err) {
+      throw new Error("保险箱文件编码无效：GitHub 返回的 Base64 内容无法解码");
     }
-    const binStr = atob(cleanB64);
     const bytes = new Uint8Array(binStr.length);
     for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
 
