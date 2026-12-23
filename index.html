@@ -119,7 +119,12 @@
           <label>邮件正文</label>
           <textarea id="sendBody" rows="7" placeholder="请输入邮件正文内容..."></textarea>
         </div>
-        <button onclick="triggerSendMail()">立即路由发送</button>
+        <div style="margin-bottom:16px;">
+          <label>附件（单次总大小不超过 40 KB）</label>
+          <input type="file" id="sendAttachments" multiple onchange="renderSelectedAttachments()" />
+          <div id="selectedAttachments" style="font-size:12px; color:var(--muted); margin-top:6px;">未选择附件</div>
+        </div>
+        <button id="sendMailButton" onclick="triggerSendMail()">立即路由发送</button>
       </div>
     </div>
 
@@ -283,6 +288,7 @@
 
 <script>
 let STATE = { repo: "", token: "", password: "", vaultData: null, fileSha: null };
+let WORKFLOW_RUNNING = false;
 
 function showToast(msg, duration = 5000) {
   const el = document.getElementById("statusToast");
@@ -378,57 +384,126 @@ async function unlockVault() {
 async function refreshFromGitHub() {
   showToast("正在从 GitHub 私有仓库拉取加密保险箱...", 0);
   try {
-    const res = await ghFetch(`/contents/vault.dat?ref=main&t=${Date.now()}`);
-    if (res.status === 404) {
+    const loaded = await loadVaultFromGitHub();
+    if (!loaded) {
       showToast("未检测到 vault.dat，正在触发云端初始化保险箱...", 0);
-      await dispatchWorkflow({ task: "init_vault" });
+      await dispatchWorkflow({ task: "init_vault" }, { refresh: false });
+      await loadVaultFromGitHub();
       return;
     }
-    if (!res.ok) throw new Error(`GitHub API 错误: ${res.status}`);
-    const fileInfo = await res.json();
-    STATE.fileSha = fileInfo.sha;
-
-    const blobRes = await ghFetch(`/git/blobs/${fileInfo.sha}`);
-    if (!blobRes.ok) throw new Error(`读取保险箱二进制数据失败: ${blobRes.status}`);
-    const blobInfo = await blobRes.json();
-    if (blobInfo.encoding !== "base64" || typeof blobInfo.content !== "string") {
-      throw new Error("GitHub 返回的保险箱二进制格式无效");
-    }
-    const cleanB64 = blobInfo.content.replace(/\s/g, "");
-    let binStr;
-    try {
-      binStr = atob(cleanB64);
-    } catch (err) {
-      throw new Error("保险箱文件编码无效：GitHub 返回的 Base64 内容无法解码");
-    }
-    const bytes = new Uint8Array(binStr.length);
-    for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
-
-    STATE.vaultData = await decryptVaultBytes(bytes, STATE.password);
-    document.getElementById("unlockView").classList.add("hidden");
-    document.getElementById("mainView").classList.remove("hidden");
-    document.getElementById("headerActions").classList.remove("hidden");
-    renderAll();
     showToast("保险箱解密成功！", 3000);
   } catch (err) {
     showToast("解锁失败：" + err.message, 6000);
   }
 }
 
-async function dispatchWorkflow(payloadObj) {
-  showToast("正在向云端发送执行指令，约需 40～60 秒完成...", 0);
+async function loadVaultFromGitHub() {
+  const res = await ghFetch(`/contents/vault.dat?ref=main&t=${Date.now()}`);
+  if (res.status === 404) return false;
+  if (!res.ok) throw new Error(`GitHub API 错误: ${res.status}`);
+  const fileInfo = await res.json();
+  STATE.fileSha = fileInfo.sha;
+
+  const blobRes = await ghFetch(`/git/blobs/${fileInfo.sha}`);
+  if (!blobRes.ok) throw new Error(`读取保险箱二进制数据失败: ${blobRes.status}`);
+  const blobInfo = await blobRes.json();
+  if (blobInfo.encoding !== "base64" || typeof blobInfo.content !== "string") {
+    throw new Error("GitHub 返回的保险箱二进制格式无效");
+  }
+  let binStr;
+  try {
+    binStr = atob(blobInfo.content.replace(/\s/g, ""));
+  } catch (err) {
+    throw new Error("GitHub 返回的保险箱 Base64 内容无法解码");
+  }
+  const bytes = new Uint8Array(binStr.length);
+  for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+
+  STATE.vaultData = await decryptVaultBytes(bytes, STATE.password);
+  document.getElementById("unlockView").classList.add("hidden");
+  document.getElementById("mainView").classList.remove("hidden");
+  document.getElementById("headerActions").classList.remove("hidden");
+  renderAll();
+  return true;
+}
+
+async function getWorkflowRuns() {
+  const res = await ghFetch("/actions/workflows/mail_runner.yml/runs?branch=main&event=workflow_dispatch&per_page=20");
+  if (!res.ok) throw new Error(`读取云端任务状态失败 (${res.status})`);
+  return (await res.json()).workflow_runs || [];
+}
+
+async function dispatchWorkflowAndWait(payloadObj, { refresh = true } = {}) {
+  const payload = JSON.stringify(payloadObj);
+  if (payload.length > 60000) {
+    throw new Error("本次请求超过 GitHub 工作流输入限制，请减少附件或正文大小");
+  }
+
+  const priorRuns = await getWorkflowRuns();
+  const priorIds = new Set(priorRuns.map(run => run.id));
+  showToast("正在排队并启动云端任务...", 0);
   const res = await ghFetch("/actions/workflows/mail_runner.yml/dispatches", {
     method: "POST",
     body: JSON.stringify({
       ref: "main",
-      inputs: { action_payload: JSON.stringify(payloadObj) }
+      inputs: { action_payload: payload }
     })
   });
   if (!res.ok) {
     const errText = await res.text();
     throw new Error(`触发云端失败 (${res.status}): ${errText}`);
   }
-  showToast("指令已下发！云端虚拟机正在运行，请等待约 50 秒后点“刷新数据”查看结果。", 12000);
+
+  const started = Date.now();
+  const taskNames = {
+    check_inbox: "收取邮件",
+    send_mail: "发送邮件",
+    add_account: "验证邮箱账号",
+    sync_data: "同步设置",
+    init_vault: "初始化保险箱"
+  };
+  while (Date.now() - started < 15 * 60 * 1000) {
+    const runs = await getWorkflowRuns();
+    const run = runs.find(item => !priorIds.has(item.id));
+    if (run?.status === "completed") {
+      if (run.conclusion !== "success") {
+        const jobsRes = await ghFetch(`/actions/runs/${run.id}/jobs?per_page=100`);
+        let failedStep = "";
+        if (jobsRes.ok) {
+          const jobs = (await jobsRes.json()).jobs || [];
+          const job = jobs.find(item => item.conclusion === "failure");
+          failedStep = job?.steps?.find(step => step.conclusion === "failure")?.name || "";
+        }
+        throw new Error(`${taskNames[payloadObj.task] || "云端任务"}失败${failedStep ? `：${failedStep}` : ""}。可在 GitHub Actions 查看日志。`);
+      }
+      if (refresh && await loadVaultFromGitHub()) {
+        showToast(`${taskNames[payloadObj.task] || "云端任务"}已完成，数据已刷新。`, 6000);
+      } else {
+        showToast(`${taskNames[payloadObj.task] || "云端任务"}已完成。`, 6000);
+      }
+      return run;
+    }
+    showToast(`${taskNames[payloadObj.task] || "云端任务"}进行中，请稍候...`, 0);
+    await new Promise(resolve => setTimeout(resolve, 4000));
+  }
+  throw new Error("云端任务等待超时；请在 GitHub Actions 检查运行状态。");
+}
+
+async function dispatchWorkflow(payloadObj, options = {}) {
+  if (WORKFLOW_RUNNING) throw new Error("已有云端任务正在运行，请等待它完成");
+  WORKFLOW_RUNNING = true;
+  const buttons = Array.from(document.querySelectorAll("button"));
+  const previousDisabled = buttons.map(button => button.disabled);
+  buttons.forEach(button => { button.disabled = true; });
+  try {
+    return await dispatchWorkflowAndWait(payloadObj, options);
+  } catch (err) {
+    showToast("云端操作失败：" + err.message, 10000);
+    throw err;
+  } finally {
+    buttons.forEach((button, index) => { button.disabled = previousDisabled[index]; });
+    WORKFLOW_RUNNING = false;
+  }
 }
 
 function lockVault() {
@@ -487,7 +562,7 @@ function renderAll() {
       <td>${a.brand}</td>
       <td>${escapeHtml(a.email)}</td>
       <td>${a.proxy ? '独立代理' : '继承全局代理'}</td>
-      <td><span class="badge ok">${a.status || '待验证'}</span><br><small style="color:var(--muted);">${a.last_active || ''}</small></td>
+      <td><span class="badge ${String(a.status || "").startsWith("error:") ? "" : "ok"}">${escapeHtml(a.status || '待验证')}</span><br><small style="color:var(--muted);">${escapeHtml(a.last_active || '')}</small></td>
       <td><button class="danger" style="padding:4px 10px; font-size:12px;" onclick="deleteAccount('${a.id}')">删除</button></td>
     </tr>
   `).join("");
@@ -543,6 +618,24 @@ function previewRoute() {
   hint.innerHTML = `<span class="badge route">智能路由预览：将自动使用【${escapeHtml(matched.label)}】发送</span>`;
 }
 
+function renderSelectedAttachments() {
+  const input = document.getElementById("sendAttachments");
+  const output = document.getElementById("selectedAttachments");
+  const files = Array.from(input.files || []);
+  const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+  output.textContent = files.length
+    ? `${files.map(file => file.name).join("、")}（${(totalBytes / 1024).toFixed(1)} KB）`
+    : "未选择附件";
+  output.style.color = totalBytes > 40 * 1024 ? "var(--danger)" : "var(--muted)";
+}
+
+async function encodeAttachment(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+  return { name: file.name, mime_type: file.type || "application/octet-stream", content: btoa(binary) };
+}
+
 function quickReply(sender, subject, accountId) {
   switchTab('composeTab', document.querySelectorAll('.tab-btn')[1]);
   document.getElementById("sendTo").value = sender;
@@ -552,7 +645,15 @@ function quickReply(sender, subject, accountId) {
 }
 
 async function triggerCheckInbox() {
-  await dispatchWorkflow({ task: "check_inbox" });
+  try {
+    await dispatchWorkflow({ task: "check_inbox" });
+    const accountErrors = (STATE.vaultData?.accounts || []).filter(a => String(a.status || "").startsWith("error:"));
+    if (accountErrors.length) {
+      showToast(`已完成，但有邮箱巡检失败：${accountErrors.map(a => a.label).join("、")}。请查看邮箱状态或 Actions 日志。`, 12000);
+    }
+  } catch (err) {
+    // dispatchWorkflow displays the cloud error.
+  }
 }
 
 async function triggerSendMail() {
@@ -560,9 +661,28 @@ async function triggerSendMail() {
   const subject = document.getElementById("sendSubject").value.trim();
   const body = document.getElementById("sendBody").value;
   const force_account_id = document.getElementById("sendFromSelect").value;
+  const files = Array.from(document.getElementById("sendAttachments").files || []);
+  const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
   if (!to) return alert("请填写收件人邮箱");
+  if (totalBytes > 40 * 1024) return alert("附件总大小不能超过 40 KB，以满足 GitHub 工作流输入限制");
 
-  await dispatchWorkflow({ task: "send_mail", to, subject, body, force_account_id });
+  const button = document.getElementById("sendMailButton");
+  button.disabled = true;
+  try {
+    const attachments = await Promise.all(files.map(encodeAttachment));
+    await dispatchWorkflow({ task: "send_mail", to, subject, body, force_account_id, attachments });
+    document.getElementById("sendTo").value = "";
+    document.getElementById("sendFromSelect").value = "";
+    document.getElementById("sendSubject").value = "";
+    document.getElementById("sendBody").value = "";
+    document.getElementById("sendAttachments").value = "";
+    renderSelectedAttachments();
+    document.getElementById("routeHint").innerHTML = "";
+  } catch (err) {
+    // Keep the composed message available so the user can retry after resolving the error.
+  } finally {
+    button.disabled = false;
+  }
 }
 
 async function triggerAddAccount() {
