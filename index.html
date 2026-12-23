@@ -1,0 +1,623 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MailHub - 加密多邮箱聚合控制中枢</title>
+  <style>
+    :root { --bg: #0f172a; --card: #1e293b; --border: #334155; --text: #f8fafc; --muted: #94a3b8; --primary: #3b82f6; --primary-hover: #2563eb; --success: #10b981; --danger: #ef4444; }
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { margin: 0; background: var(--bg); color: var(--text); line-height: 1.5; }
+    .container { max-width: 1100px; margin: 0 auto; padding: 20px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 20px; }
+    h1, h2, h3 { margin-top: 0; }
+    .row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+    .col { flex: 1; min-width: 220px; }
+    label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 4px; }
+    input, select, textarea { width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); background: #0f172a; color: var(--text); font-size: 14px; }
+    input:focus, select:focus, textarea:focus { outline: none; border-color: var(--primary); }
+    button { padding: 10px 16px; border-radius: 8px; border: none; background: var(--primary); color: #fff; font-weight: 600; cursor: pointer; font-size: 14px; transition: 0.2s; }
+    button:hover { background: var(--primary-hover); }
+    button.secondary { background: #334155; }
+    button.secondary:hover { background: #475569; }
+    button.success { background: var(--success); }
+    button.danger { background: var(--danger); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .tabs { display: flex; gap: 8px; border-bottom: 1px solid var(--border); padding-bottom: 12px; margin-bottom: 20px; overflow-x: auto; }
+    .tab-btn { background: transparent; color: var(--muted); padding: 8px 14px; border-radius: 8px; }
+    .tab-btn.active { background: var(--primary); color: #fff; }
+    .hidden { display: none !important; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #334155; }
+    .badge.ok { background: rgba(16, 185, 129, 0.2); color: #34d399; }
+    .badge.route { background: rgba(59, 130, 246, 0.2); color: #60a5fa; }
+    .mail-item { border: 1px solid var(--border); border-radius: 8px; padding: 14px; margin-bottom: 10px; cursor: pointer; transition: 0.15s; }
+    .mail-item:hover { border-color: var(--primary); }
+    .status-bar { position: fixed; bottom: 16px; right: 16px; background: #1e293b; border: 1px solid var(--primary); padding: 12px 18px; border-radius: 10px; box-shadow: 0 10px 25px rgba(0,0,0,0.5); z-index: 999; max-width: 380px; font-size: 13px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 500; }
+  </style>
+</head>
+<body>
+
+<div class="container">
+  <!-- 顶部标题栏 -->
+  <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:20px;">
+    <div>
+      <h2 style="margin:0;">MailHub 加密多邮箱控制中枢</h2>
+      <span style="font-size:12px; color:var(--muted);">端到端 AES 加密 · 多代理隔离 · 智能路由 · 防重自动回复 OK</span>
+    </div>
+    <div id="headerActions" class="hidden">
+      <button class="secondary" onclick="lockVault()">锁定退出</button>
+    </div>
+  </div>
+
+  <!-- 解锁界面 -->
+  <div id="unlockView" class="card" style="max-width:480px; margin: 40px auto;">
+    <h3>解锁本地/云端加密保险箱</h3>
+    <p style="font-size:13px; color:var(--muted);">所有凭证仅在您的浏览器内存中解密，关闭页面自动销毁。</p>
+    <div style="margin-bottom:12px;">
+      <label>GitHub 仓库（格式：用户名/仓库名）</label>
+      <input type="text" id="ghRepo" placeholder="例如：yourname/MailHub" />
+    </div>
+    <div style="margin-bottom:12px;">
+      <label>GitHub Personal Access Token (PAT)</label>
+      <input type="password" id="ghToken" placeholder="ghp_xxxxxxxxxxxx（需具备 repo 与 workflow 权限）" />
+    </div>
+    <div style="margin-bottom:16px;">
+      <label>保险箱主密码（与仓库 Secrets 的 VAULT_PASSWORD 一致）</label>
+      <input type="password" id="masterPwd" placeholder="输入主密码解锁" />
+    </div>
+    <button style="width:100%;" onclick="unlockVault()">连接并解密保险箱</button>
+  </div>
+
+  <!-- 主工作台 -->
+  <div id="mainView" class="hidden">
+    <div class="tabs">
+      <button class="tab-btn active" onclick="switchTab('inboxTab', this)">聚合收件箱</button>
+      <button class="tab-btn" onclick="switchTab('composeTab', this)">智能路由写信</button>
+      <button class="tab-btn" onclick="switchTab('accountsTab', this)">邮箱与代理管理</button>
+      <button class="tab-btn" onclick="switchTab('rulesTab', this)">联系人路由规则</button>
+      <button class="tab-btn" onclick="switchTab('settingsTab', this)">全局代理与自动回复设置</button>
+    </div>
+
+    <!-- 1. 聚合收件箱 -->
+    <div id="inboxTab" class="tab-panel">
+      <div class="card" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+        <div>
+          <strong>按需巡检收信</strong>
+          <div style="font-size:12px; color:var(--muted);">点击后云端将按顺序检查所有邮箱未读信件、存档正文，并对未回复的真人邮件自动回 OK</div>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button class="secondary" onclick="refreshFromGitHub()">刷新数据</button>
+          <button class="success" onclick="triggerCheckInbox()">立即收取所有新邮件</button>
+        </div>
+      </div>
+      <div id="inboxList"></div>
+    </div>
+
+    <!-- 2. 智能路由写信 -->
+    <div id="composeTab" class="tab-panel hidden">
+      <div class="card">
+        <h3>发送邮件</h3>
+        <div class="row">
+          <div class="col">
+            <label>收件人邮箱</label>
+            <input type="email" id="sendTo" placeholder="输入收件人，自动匹配对应发信邮箱" oninput="previewRoute()" />
+          </div>
+          <div class="col">
+            <label>指定发信邮箱（默认按规则自动选择）</label>
+            <select id="sendFromSelect"></select>
+          </div>
+        </div>
+        <div id="routeHint" style="margin-bottom:12px; font-size:13px;"></div>
+        <div style="margin-bottom:12px;">
+          <label>邮件主题</label>
+          <input type="text" id="sendSubject" placeholder="请输入邮件主题" />
+        </div>
+        <div style="margin-bottom:16px;">
+          <label>邮件正文</label>
+          <textarea id="sendBody" rows="7" placeholder="请输入邮件正文内容..."></textarea>
+        </div>
+        <button onclick="triggerSendMail()">立即路由发送</button>
+      </div>
+    </div>
+
+    <!-- 3. 邮箱与代理管理 -->
+    <div id="accountsTab" class="tab-panel hidden">
+      <div class="card">
+        <h3>+ 添加新邮箱（支持 2FA 动态密钥自动算码）</h3>
+        <div class="row">
+          <div class="col">
+            <label>邮箱备注名</label>
+            <input type="text" id="accLabel" placeholder="例如：主力 Proton / 业务 Gmail" />
+          </div>
+          <div class="col">
+            <label>邮箱品牌预设</label>
+            <select id="accBrand">
+              <option value="proton">Proton Mail</option>
+              <option value="tutanota">Tuta (Tutanota)</option>
+              <option value="gmail">Gmail</option>
+              <option value="outlook">Outlook / Hotmail</option>
+              <option value="zoho">Zoho Mail</option>
+              <option value="vivaldi">Vivaldi Webmail</option>
+              <option value="inleedmail">InleedMail (Webmail)</option>
+              <option value="astermail">AsterMail</option>
+              <option value="generic">通用自定义网页邮箱</option>
+            </select>
+          </div>
+        </div>
+        <div class="row">
+          <div class="col">
+            <label>邮箱账号</label>
+            <input type="text" id="accEmail" placeholder="完整邮箱账号" />
+          </div>
+          <div class="col">
+            <label>登录密码</label>
+            <input type="password" id="accPassword" placeholder="邮箱登录密码" />
+          </div>
+          <div class="col">
+            <label>2FA 验证器密钥（TOTP Secret，选填）</label>
+            <input type="text" id="accTotp" placeholder="16或32位动态密钥，自动生成6位验证码" />
+          </div>
+        </div>
+        <div class="row">
+          <div class="col">
+            <label>该账号专属代理（选填，留空则继承品牌/全局代理）</label>
+            <input type="text" id="accProxy" placeholder="例如：http://user:pass@ip:port 或 socks5://127.0.0.1:1080" />
+          </div>
+          <div class="col">
+            <label>自定义登录网址（仅选“通用自定义”或企业邮时填写）</label>
+            <input type="text" id="accCustomUrl" placeholder="选填，例如 https://yourdomain.com" />
+          </div>
+          <div class="col">
+            <label>防关联时区（建议与代理 IP 地区一致）</label>
+            <select id="accTimezone">
+              <option value="America/New_York">America/New_York (美东)</option>
+              <option value="America/Los_Angeles">America/Los_Angeles (美西)</option>
+              <option value="Europe/London">Europe/London (伦敦)</option>
+              <option value="Europe/Zurich">Europe/Zurich (瑞士)</option>
+              <option value="Asia/Tokyo">Asia/Tokyo (东京)</option>
+              <option value="Asia/Singapore">Asia/Singapore (新加坡)</option>
+              <option value="Asia/Shanghai">Asia/Shanghai (中国)</option>
+            </select>
+          </div>
+        </div>
+        <button onclick="triggerAddAccount()">添加并在云端验证登录</button>
+      </div>
+
+      <div class="card">
+        <h3>已接入邮箱列表</h3>
+        <table>
+          <thead>
+            <tr><th>备注名</th><th>品牌</th><th>账号</th><th>代理策略</th><th>状态 / 最后活跃</th><th>操作</th></tr>
+          </thead>
+          <tbody id="accountsTableBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 4. 联系人路由规则 -->
+    <div id="rulesTab" class="tab-panel hidden">
+      <div class="card">
+        <h3>添加自动发信路由规则</h3>
+        <div class="row">
+          <div class="col">
+            <label>匹配类型</label>
+            <select id="ruleType">
+              <option value="exact">精确匹配收件人邮箱</option>
+              <option value="domain">匹配收件人域名后缀（如 @company.com）</option>
+            </select>
+          </div>
+          <div class="col">
+            <label>目标收件人或域名后缀</label>
+            <input type="text" id="rulePattern" placeholder="例如：client4@example.com 或 @partner.org" />
+          </div>
+          <div class="col">
+            <label>指定使用的发信邮箱</label>
+            <select id="ruleAccountSelect"></select>
+          </div>
+        </div>
+        <button onclick="addRoutingRule()">添加规则并保存</button>
+      </div>
+
+      <div class="card">
+        <h3>当前生效的路由表</h3>
+        <table>
+          <thead>
+            <tr><th>匹配类型</th><th>匹配目标</th><th>指定发信邮箱</th><th>操作</th></tr>
+          </thead>
+          <tbody id="rulesTableBody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 5. 全局设置与防重自动回复 -->
+    <div id="settingsTab" class="tab-panel hidden">
+      <div class="card">
+        <h3>三级代理默认配置 & 自动回复 OK 设置</h3>
+        <div class="row">
+          <div class="col">
+            <label>全局默认代理（所有未单独设代理的账号默认走此通道）</label>
+            <input type="text" id="setGlobalProxy" placeholder="例如：http://user:pass@ip:port（留空为直连）" />
+          </div>
+          <div class="col">
+            <label>未命中路由规则时的默认兜底发信邮箱</label>
+            <select id="setDefaultAccount"></select>
+          </div>
+        </div>
+        <div class="row">
+          <div class="col">
+            <label>收到真人新邮件自动回复开关</label>
+            <select id="setAutoReplyEnabled">
+              <option value="true">开启（仅回复一次，绝不重复）</option>
+              <option value="false">关闭</option>
+            </select>
+          </div>
+          <div class="col">
+            <label>自动回复内容</label>
+            <input type="text" id="setAutoReplyText" value="OK" />
+          </div>
+          <div class="col">
+            <label>同一发件人冷却时间（小时，0 表示仅按单封邮件去重）</label>
+            <input type="number" id="setCooldownHours" value="24" min="0" />
+          </div>
+        </div>
+        <button onclick="saveSettingsToCloud()">保存所有设置到加密保险箱</button>
+      </div>
+
+      <div class="card">
+        <h3>已锁定自动回复历史（防重复发送记录）</h3>
+        <table>
+          <thead>
+            <tr><th>发件人</th><th>原邮件主题</th><th>回复时间</th><th>操作</th></tr>
+          </thead>
+          <tbody id="repliedTableBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="statusToast" class="status-bar hidden"></div>
+
+<script>
+let STATE = { repo: "", token: "", password: "", vaultData: null, fileSha: null };
+
+function showToast(msg, duration = 5000) {
+  const el = document.getElementById("statusToast");
+  el.textContent = msg;
+  el.classList.remove("hidden");
+  if (duration > 0) setTimeout(() => el.classList.add("hidden"), duration);
+}
+
+// ==========================================
+// 浏览器原生 Web Crypto API 兼容 Python Fernet 加解密
+// ==========================================
+function b64UrlToBytes(b64url) {
+  let b64 = b64url.replace(/-/g, '+').replace(/_/g, '/');
+  while (b64.length % 4) b64 += '=';
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+function bytesToB64Url(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function deriveFernetKeys(password, salt) {
+  const enc = new TextEncoder();
+  const baseKey = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt, iterations: 480000, hash: "SHA-256" }, baseKey, 256);
+  const rawKey = new Uint8Array(bits);
+  const signingKey = await crypto.subtle.importKey("raw", rawKey.slice(0, 16), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+  const encryptionKey = await crypto.subtle.importKey("raw", rawKey.slice(16, 32), { name: "AES-CBC" }, false, ["encrypt", "decrypt"]);
+  return { signingKey, encryptionKey };
+}
+
+async function decryptVaultBytes(rawBytes, password) {
+  const salt = rawBytes.slice(0, 16);
+  const tokenStr = new TextDecoder().decode(rawBytes.slice(16));
+  const tokenBytes = b64UrlToBytes(tokenStr);
+  const { signingKey, encryptionKey } = await deriveFernetKeys(password, salt);
+
+  const payloadWithoutHmac = tokenBytes.slice(0, tokenBytes.length - 32);
+  const hmac = tokenBytes.slice(tokenBytes.length - 32);
+  const valid = await crypto.subtle.verify("HMAC", signingKey, hmac, payloadWithoutHmac);
+  if (!valid) throw new Error("主密码错误或保险箱数据已被篡改！");
+
+  const iv = payloadWithoutHmac.slice(9, 25);
+  const ciphertext = payloadWithoutHmac.slice(25);
+  const plainBuf = await crypto.subtle.decrypt({ name: "AES-CBC", iv }, encryptionKey, ciphertext);
+  return JSON.parse(new TextDecoder().decode(plainBuf));
+}
+
+// ==========================================
+// GitHub REST API 交互
+// ==========================================
+async function ghFetch(path, options = {}) {
+  const res = await fetch(`https://github.com{STATE.repo}${path}`, {
+    ...options,
+    headers: {
+      "Authorization": `Bearer ${STATE.token}`,
+      "Accept": "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      ...(options.headers || {})
+    }
+  });
+  return res;
+}
+
+async function unlockVault() {
+  const repo = document.getElementById("ghRepo").value.trim();
+  const token = document.getElementById("ghToken").value.trim();
+  const password = document.getElementById("masterPwd").value.trim();
+  if (!repo || !token || !password) return alert("请完整填写仓库名、PAT 和主密码");
+
+  STATE = { repo, token, password, vaultData: null, fileSha: null };
+  sessionStorage.setItem("mh_session", JSON.stringify({ repo, token, password }));
+  await refreshFromGitHub();
+}
+
+async function refreshFromGitHub() {
+  showToast("正在从 GitHub 私有仓库拉取加密保险箱...", 0);
+  try {
+    const res = await ghFetch(`/contents/vault.dat?ref=main&t=${Date.now()}`);
+    if (res.status === 404) {
+      showToast("未检测到 vault.dat，正在触发云端初始化保险箱...", 0);
+      await dispatchWorkflow({ task: "init_vault" });
+      return;
+    }
+    if (!res.ok) throw new Error(`GitHub API 错误: ${res.status}`);
+    const fileInfo = await res.json();
+    STATE.fileSha = fileInfo.sha;
+
+    const cleanB64 = fileInfo.content.replace(/\n/g, '');
+    const binStr = atob(cleanB64);
+    const bytes = new Uint8Array(binStr.length);
+    for (let i = 0; i < binStr.length; i++) bytes[i] = binStr.charCodeAt(i);
+
+    STATE.vaultData = await decryptVaultBytes(bytes, STATE.password);
+    document.getElementById("unlockView").classList.add("hidden");
+    document.getElementById("mainView").classList.remove("hidden");
+    document.getElementById("headerActions").classList.remove("hidden");
+    renderAll();
+    showToast("保险箱解密成功！", 3000);
+  } catch (err) {
+    showToast("解锁失败：" + err.message, 6000);
+  }
+}
+
+async function dispatchWorkflow(payloadObj) {
+  showToast("正在向云端发送执行指令，约需 40～60 秒完成...", 0);
+  const res = await ghFetch("/actions/workflows/mail_runner.yml/dispatches", {
+    method: "POST",
+    body: JSON.stringify({
+      ref: "main",
+      inputs: { action_payload: JSON.stringify(payloadObj) }
+    })
+  });
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`触发云端失败 (${res.status}): ${errText}`);
+  }
+  showToast("指令已下发！云端虚拟机正在运行，请等待约 50 秒后点“刷新数据”查看结果。", 12000);
+}
+
+function lockVault() {
+  sessionStorage.removeItem("mh_session");
+  location.reload();
+}
+
+// ==========================================
+// 界面渲染与交互
+// ==========================================
+function switchTab(tabId, btn) {
+  document.querySelectorAll(".tab-panel").forEach(p => p.classList.add("hidden"));
+  document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+  document.getElementById(tabId).classList.remove("hidden");
+  btn.classList.add("active");
+}
+
+function renderAll() {
+  const d = STATE.vaultData;
+  if (!d) return;
+
+  // 1. 渲染收件箱
+  const inboxEl = document.getElementById("inboxList");
+  const mails = d.inbox_archive || [];
+  inboxEl.innerHTML = mails.length === 0
+    ? `<div class="card" style="text-align:center; color:var(--muted);">暂无存档邮件，点击上方“立即收取所有新邮件”开始巡检</div>`
+    : mails.map(m => `
+      <div class="mail-item">
+        <div style="display:flex; justify-content:space-between; margin-bottom:6px;">
+          <div>
+            <span class="badge route">${m.account_label}</span>
+            <strong style="margin-left:8px;">${escapeHtml(m.subject)}</strong>
+            ${m.auto_replied ? `<span class="badge ok" style="margin-left:6px;">已自动回复 OK</span>` : ''}
+          </div>
+          <span style="font-size:12px; color:var(--muted);">${m.time}</span>
+        </div>
+        <div style="font-size:13px; color:var(--muted); margin-bottom:6px;">发件人：${escapeHtml(m.sender)}</div>
+        <div style="font-size:13px; color:#cbd5e1; white-space:pre-wrap; max-height:100px; overflow:hidden;">${escapeHtml(m.snippet)}</div>
+        <div style="margin-top:8px;">
+          <button class="secondary" style="padding:4px 10px; font-size:12px;" onclick="quickReply('${escapeHtml(m.sender)}', '${escapeHtml(m.subject)}', '${m.account_id}')">原路回复</button>
+        </div>
+      </div>
+    `).join("");
+
+  // 2. 渲染下拉选项
+  const accs = d.accounts || [];
+  const accOptions = accs.map(a => `<option value="${a.id}">${escapeHtml(a.label)} (${a.brand})</option>`).join("");
+  document.getElementById("sendFromSelect").innerHTML = `<option value="">-- 自动按路由规则匹配 --</option>` + accOptions;
+  document.getElementById("ruleAccountSelect").innerHTML = accOptions;
+  document.getElementById("setDefaultAccount").innerHTML = accOptions;
+  if (d.settings?.default_account_id) document.getElementById("setDefaultAccount").value = d.settings.default_account_id;
+
+  // 3. 渲染账号列表
+  document.getElementById("accountsTableBody").innerHTML = accs.map(a => `
+    <tr>
+      <td><strong>${escapeHtml(a.label)}</strong></td>
+      <td>${a.brand}</td>
+      <td>${escapeHtml(a.email)}</td>
+      <td>${a.proxy ? '独立代理' : '继承全局代理'}</td>
+      <td><span class="badge ok">${a.status || '待验证'}</span><br><small style="color:var(--muted);">${a.last_active || ''}</small></td>
+      <td><button class="danger" style="padding:4px 10px; font-size:12px;" onclick="deleteAccount('${a.id}')">删除</button></td>
+    </tr>
+  `).join("");
+
+  // 4. 渲染路由规则
+  const rules = d.routing_rules || [];
+  document.getElementById("rulesTableBody").innerHTML = rules.map((r, idx) => {
+    const targetAcc = accs.find(a => a.id === r.account_id);
+    return `
+      <tr>
+        <td>${r.type === 'exact' ? '精确收件人' : '域名后缀'}</td>
+        <td><strong>${escapeHtml(r.pattern)}</strong></td>
+        <td>${targetAcc ? escapeHtml(targetAcc.label) : '未知账号'}</td>
+        <td><button class="danger" style="padding:4px 10px; font-size:12px;" onclick="deleteRule(${idx})">删除</button></td>
+      </tr>
+    `;
+  }).join("");
+
+  // 5. 渲染全局设置与防重记录
+  document.getElementById("setGlobalProxy").value = d.settings?.global_proxy || "";
+  document.getElementById("setAutoReplyEnabled").value = String(d.settings?.auto_reply_enabled ?? true);
+  document.getElementById("setAutoReplyText").value = d.settings?.auto_reply_text || "OK";
+  document.getElementById("setCooldownHours").value = d.settings?.sender_cooldown_hours ?? 24;
+
+  const repliedObj = d.replied_ids || {};
+  document.getElementById("repliedTableBody").innerHTML = Object.entries(repliedObj).map(([fp, info]) => `
+    <tr>
+      <td>${escapeHtml(info.sender)}</td>
+      <td>${escapeHtml(info.subject)}</td>
+      <td>${new Date(info.replied_at * 1000).toLocaleString()}</td>
+      <td><button class="secondary" style="padding:4px 10px; font-size:12px;" onclick="resetReplied('${fp}')">重置防重锁</button></td>
+    </tr>
+  `).join("");
+}
+
+function previewRoute() {
+  const to = document.getElementById("sendTo").value.trim().toLowerCase();
+  const hint = document.getElementById("routeHint");
+  const d = STATE.vaultData;
+  if (!to || !d || !d.accounts.length) { hint.innerHTML = ""; return; }
+
+  let matched = null;
+  for (const r of (d.routing_rules || [])) {
+    if (r.type === "exact" && r.pattern.toLowerCase() === to) matched = d.accounts.find(a => a.id === r.account_id);
+  }
+  if (!matched && to.includes("@")) {
+    const dom = "@" + to.split("@")[1];
+    for (const r of (d.routing_rules || [])) {
+      if (r.type === "domain" && r.pattern.toLowerCase() === dom) matched = d.accounts.find(a => a.id === r.account_id);
+    }
+  }
+  if (!matched) matched = d.accounts.find(a => a.id === d.settings?.default_account_id) || d.accounts[0];
+  hint.innerHTML = `<span class="badge route">智能路由预览：将自动使用【${escapeHtml(matched.label)}】发送</span>`;
+}
+
+function quickReply(sender, subject, accountId) {
+  switchTab('composeTab', document.querySelectorAll('.tab-btn')[1]);
+  document.getElementById("sendTo").value = sender;
+  document.getElementById("sendSubject").value = subject.startsWith("Re:") ? subject : `Re: ${subject}`;
+  document.getElementById("sendFromSelect").value = accountId;
+  previewRoute();
+}
+
+async function triggerCheckInbox() {
+  await dispatchWorkflow({ task: "check_inbox" });
+}
+
+async function triggerSendMail() {
+  const to = document.getElementById("sendTo").value.trim();
+  const subject = document.getElementById("sendSubject").value.trim();
+  const body = document.getElementById("sendBody").value;
+  const force_account_id = document.getElementById("sendFromSelect").value;
+  if (!to) return alert("请填写收件人邮箱");
+
+  await dispatchWorkflow({ task: "send_mail", to, subject, body, force_account_id });
+}
+
+async function triggerAddAccount() {
+  const label = document.getElementById("accLabel").value.trim();
+  const brand = document.getElementById("accBrand").value;
+  const email = document.getElementById("accEmail").value.trim();
+  const password = document.getElementById("accPassword").value;
+  const totp_secret = document.getElementById("accTotp").value.trim();
+  const proxy = document.getElementById("accProxy").value.trim();
+  const custom_login_url = document.getElementById("accCustomUrl").value.trim();
+  const timezone_id = document.getElementById("accTimezone").value;
+
+  if (!label || !email || !password) return alert("备注名、邮箱账号、登录密码为必填项");
+
+  const account = {
+    id: "acc_" + Date.now(),
+    label, brand, email, password, totp_secret, proxy,
+    custom_login_url, custom_inbox_url: custom_login_url,
+    timezone_id, locale: timezone_id.startsWith("Asia/Shanghai") ? "zh-CN" : "en-US"
+  };
+  await dispatchWorkflow({ task: "add_account", account });
+}
+
+async function deleteAccount(id) {
+  if (!confirm("确定删除该邮箱账号？")) return;
+  STATE.vaultData.accounts = STATE.vaultData.accounts.filter(a => a.id !== id);
+  await dispatchWorkflow({ task: "sync_data", vault_data: STATE.vaultData });
+  renderAll();
+}
+
+async function addRoutingRule() {
+  const type = document.getElementById("ruleType").value;
+  const pattern = document.getElementById("rulePattern").value.trim();
+  const account_id = document.getElementById("ruleAccountSelect").value;
+  if (!pattern || !account_id) return alert("请填写完整规则");
+
+  STATE.vaultData.routing_rules.push({ type, pattern, account_id });
+  await dispatchWorkflow({ task: "sync_data", vault_data: STATE.vaultData });
+  renderAll();
+}
+
+async function deleteRule(idx) {
+  STATE.vaultData.routing_rules.splice(idx, 1);
+  await dispatchWorkflow({ task: "sync_data", vault_data: STATE.vaultData });
+  renderAll();
+}
+
+async function saveSettingsToCloud() {
+  STATE.vaultData.settings.global_proxy = document.getElementById("setGlobalProxy").value.trim();
+  STATE.vaultData.settings.default_account_id = document.getElementById("setDefaultAccount").value;
+  STATE.vaultData.settings.auto_reply_enabled = document.getElementById("setAutoReplyEnabled").value === "true";
+  STATE.vaultData.settings.auto_reply_text = document.getElementById("setAutoReplyText").value.trim() || "OK";
+  STATE.vaultData.settings.sender_cooldown_hours = Number(document.getElementById("setCooldownHours").value || 0);
+
+  await dispatchWorkflow({ task: "sync_data", vault_data: STATE.vaultData });
+}
+
+async function resetReplied(fp) {
+  delete STATE.vaultData.replied_ids[fp];
+  await dispatchWorkflow({ task: "sync_data", vault_data: STATE.vaultData });
+  renderAll();
+}
+
+function escapeHtml(str) {
+  return String(str || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+window.onload = () => {
+  const saved = sessionStorage.getItem("mh_session");
+  if (saved) {
+    const obj = JSON.parse(saved);
+    document.getElementById("ghRepo").value = obj.repo;
+    document.getElementById("ghToken").value = obj.token;
+    document.getElementById("masterPwd").value = obj.password;
+    unlockVault();
+  }
+};
+</script>
+</body>
+</html>
