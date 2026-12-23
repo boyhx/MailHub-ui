@@ -155,11 +155,14 @@
         <div class="row">
           <div class="col">
             <label>邮箱账号</label>
-            <input type="text" id="accEmail" placeholder="完整邮箱账号" />
+            <input type="text" id="accEmail" autocomplete="username" placeholder="完整邮箱账号" />
           </div>
           <div class="col">
             <label>登录密码</label>
-            <input type="password" id="accPassword" placeholder="邮箱登录密码" />
+            <div style="display:flex; gap:8px;">
+              <input type="password" id="accPassword" autocomplete="off" placeholder="可粘贴；默认隐藏，可点“显示”核对" />
+              <button type="button" class="secondary" onclick="togglePasswordVisibility('accPassword', this)" aria-label="显示或隐藏密码">显示</button>
+            </div>
           </div>
           <div class="col">
             <label>2FA 验证器密钥（TOTP Secret，选填）</label>
@@ -299,7 +302,9 @@
 <script>
 let STATE = { repo: "", token: "", password: "", vaultData: null, fileSha: null };
 let WORKFLOW_RUNNING = false;
-let DESKTOP_MODE = false;
+const DESKTOP_RUNTIME = new URLSearchParams(location.search).get("mode") === "desktop";
+let DESKTOP_MODE = DESKTOP_RUNTIME;
+let DESKTOP_INITIALIZED = false;
 let DESKTOP_ATTACHMENTS = [];
 
 function showToast(msg, duration = 5000) {
@@ -467,43 +472,58 @@ function showDesktopSetup(status) {
   unlock.classList.remove("hidden");
   unlock.innerHTML = `
     <h3>MailHub 本机加密保险箱</h3>
-    <p style="font-size:13px; color:var(--muted);">保险箱保存在本机并加密。应用运行期间刷新窗口无需重新输入密码；退出应用后需重新解锁。</p>
+    <p style="font-size:13px; color:var(--muted);">独立本机使用不需要 GitHub 帐号。保险箱会在本机加密保存；应用运行期间刷新窗口无需重新输入密码，退出后需重新解锁。</p>
     ${status.has_vault ? `
       <div style="margin:16px 0;">
         <label>保险箱主密码</label>
-        <input type="password" id="desktopPassword" autocomplete="current-password" placeholder="输入主密码" />
+        <div style="display:flex; gap:8px;">
+          <input type="password" id="desktopPassword" autocomplete="current-password" placeholder="输入本机保险箱密码" />
+          <button type="button" class="secondary" onclick="togglePasswordVisibility('desktopPassword', this)">显示</button>
+        </div>
         <button style="width:100%; margin-top:10px;" onclick="desktopUnlock()">解锁本机保险箱</button>
       </div>
-    ` : ""}
-    <details style="margin-top:16px;">
-      <summary style="cursor:pointer;">${status.has_vault ? "从现有私有仓库重新导入" : "从现有私有仓库导入保险箱"}</summary>
+    ` : `
       <div style="margin-top:12px;">
-        <label>私有仓库（owner/repository）</label>
-        <input type="text" id="desktopRepo" value="boyhx/MailHub-api" />
-        <label style="margin-top:10px;">GitHub Fine-grained PAT（仅用于首次导入）</label>
-        <input type="password" id="desktopToken" autocomplete="off" placeholder="需对私有 API 仓库有 Contents 读取权限" />
-        <label style="margin-top:10px;">保险箱主密码</label>
-        <input type="password" id="desktopImportPassword" autocomplete="current-password" placeholder="与现有 VAULT_PASSWORD 相同" />
+        <h3 style="margin-bottom:8px;">首次使用：创建本机密码</h3>
+        <label>设置保险箱主密码（至少 12 个字符）</label>
+        <div style="display:flex; gap:8px; margin-bottom:10px;">
+          <input type="password" id="desktopNewPassword" autocomplete="new-password" placeholder="请设置并记住主密码" />
+          <button type="button" class="secondary" onclick="togglePasswordVisibility('desktopNewPassword', this)">显示</button>
+        </div>
+        <label>再次输入主密码</label>
+        <div style="display:flex; gap:8px;">
+          <input type="password" id="desktopConfirmPassword" autocomplete="new-password" placeholder="确认主密码" />
+          <button type="button" class="secondary" onclick="togglePasswordVisibility('desktopConfirmPassword', this)">显示</button>
+        </div>
+        <button class="success" style="width:100%; margin-top:12px;" onclick="desktopCreateVault()">创建本机保险箱并开始使用</button>
+      </div>
+    `}
+    <details style="margin-top:16px;">
+      <summary style="cursor:pointer;">可选：从现有 GitHub 私有保险箱导入</summary>
+      <div style="margin-top:12px;">
+        <label>仓库（owner/repository）</label>
+        <input type="text" id="desktopRepo" value="boyhx/MailHub-api" autocomplete="off" />
+        <label style="margin-top:10px;">GitHub Fine-grained PAT（仅导入时使用）</label>
+        <div style="display:flex; gap:8px;">
+          <input type="password" id="desktopToken" autocomplete="off" placeholder="不导入云端时无需填写" />
+          <button type="button" class="secondary" onclick="togglePasswordVisibility('desktopToken', this)">显示</button>
+        </div>
+        <label style="margin-top:10px;">现有保险箱主密码</label>
+        <div style="display:flex; gap:8px;">
+          <input type="password" id="desktopImportPassword" autocomplete="current-password" placeholder="如果已有云端保险箱，输入其密码" />
+          <button type="button" class="secondary" onclick="togglePasswordVisibility('desktopImportPassword', this)">显示</button>
+        </div>
         <button class="secondary" style="width:100%; margin-top:10px;" onclick="desktopImportVault()">下载并导入私有保险箱</button>
       </div>
     </details>
-    ${!status.has_vault ? `
-      <details style="margin-top:16px;">
-        <summary style="cursor:pointer;">创建新的本机保险箱</summary>
-        <div style="margin-top:12px;">
-          <label>新主密码（至少 12 个字符，请妥善备份）</label>
-          <input type="password" id="desktopNewPassword" autocomplete="new-password" />
-          <button class="secondary" style="width:100%; margin-top:10px;" onclick="desktopCreateVault()">创建并解锁</button>
-        </div>
-      </details>
-    ` : ""}
     <p style="font-size:12px; color:var(--muted); margin-top:18px;">数据目录：${escapeHtml(status.data_dir || "")}</p>
   `;
 }
 
 async function initializeDesktop() {
   if (!window.pywebview?.api) return;
-  if (DESKTOP_MODE) return;
+  if (DESKTOP_INITIALIZED) return;
+  DESKTOP_INITIALIZED = true;
   DESKTOP_MODE = true;
   document.getElementById("inboxHelp").textContent = "在本机顺序检查已配置邮箱；登录状态保存在本机加密保险箱中。";
   document.getElementById("globalProxyLabel").textContent = "本机默认代理（所有未单独设置代理的邮箱使用此代理）";
@@ -525,6 +545,13 @@ async function initializeDesktop() {
   }
 }
 
+function togglePasswordVisibility(inputId, button) {
+  const input = document.getElementById(inputId);
+  if (!input) return;
+  input.type = input.type === "password" ? "text" : "password";
+  button.textContent = input.type === "password" ? "显示" : "隐藏";
+}
+
 async function desktopUnlock() {
   try {
     const password = document.getElementById("desktopPassword").value;
@@ -540,6 +567,8 @@ async function desktopUnlock() {
 async function desktopCreateVault() {
   try {
     const password = document.getElementById("desktopNewPassword").value;
+    const confirmation = document.getElementById("desktopConfirmPassword").value;
+    if (password !== confirmation) throw new Error("两次输入的密码不一致");
     STATE.vaultData = await window.pywebview.api.create_vault(password);
     STATE.password = password;
     showUnlockedVault();
@@ -597,8 +626,11 @@ async function backupDesktopVault() {
   }
 }
 
-window.addEventListener("pywebviewready", initializeDesktop);
-if (window.pywebview?.api) initializeDesktop();
+if (DESKTOP_RUNTIME) {
+  showDesktopSetup({ has_vault: false, data_dir: "%LOCALAPPDATA%\\MailHub" });
+  window.addEventListener("pywebviewready", initializeDesktop);
+  if (window.pywebview?.api) initializeDesktop();
+}
 
 async function getWorkflowRuns() {
   const res = await ghFetch("/actions/workflows/mail_runner.yml/runs?branch=main&event=workflow_dispatch&per_page=20");
