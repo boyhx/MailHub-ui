@@ -155,18 +155,25 @@
         <div class="row">
           <div class="col">
             <label>邮箱账号</label>
-            <input type="text" id="accEmail" autocomplete="username" placeholder="完整邮箱账号" />
+            <div style="display:flex; gap:8px;">
+              <input type="text" id="accEmail" autocomplete="username" placeholder="完整邮箱账号" />
+              <button type="button" class="secondary desktop-only hidden" onclick="pasteDesktopClipboard('accEmail')">粘贴</button>
+            </div>
           </div>
           <div class="col">
             <label>登录密码</label>
             <div style="display:flex; gap:8px;">
               <input type="password" id="accPassword" autocomplete="off" placeholder="可粘贴；默认隐藏，可点“显示”核对" />
               <button type="button" class="secondary" onclick="togglePasswordVisibility('accPassword', this)" aria-label="显示或隐藏密码">显示</button>
+              <button type="button" class="secondary desktop-only hidden" onclick="pasteDesktopClipboard('accPassword')">粘贴</button>
             </div>
           </div>
           <div class="col">
             <label>2FA 验证器密钥（TOTP Secret，选填）</label>
-            <input type="text" id="accTotp" placeholder="16或32位动态密钥，自动生成6位验证码" />
+            <div style="display:flex; gap:8px;">
+              <input type="text" id="accTotp" placeholder="16或32位动态密钥，自动生成6位验证码" />
+              <button type="button" class="secondary desktop-only hidden" onclick="pasteDesktopClipboard('accTotp')">粘贴</button>
+            </div>
           </div>
         </div>
         <div class="row">
@@ -529,6 +536,7 @@ async function initializeDesktop() {
   document.getElementById("globalProxyLabel").textContent = "本机默认代理（所有未单独设置代理的邮箱使用此代理）";
   document.getElementById("exportBackupButton").classList.remove("hidden");
   document.getElementById("cloudBackupControls").classList.remove("hidden");
+  document.querySelectorAll(".desktop-only").forEach(button => button.classList.remove("hidden"));
   const fileInput = document.getElementById("sendAttachments");
   fileInput.parentElement.innerHTML = `
     <label>附件（单次总大小最多 30 MiB；附件直接从本机交给邮箱）</label>
@@ -550,6 +558,19 @@ function togglePasswordVisibility(inputId, button) {
   if (!input) return;
   input.type = input.type === "password" ? "text" : "password";
   button.textContent = input.type === "password" ? "显示" : "隐藏";
+}
+
+async function pasteDesktopClipboard(inputId) {
+  try {
+    const text = await window.pywebview.api.read_clipboard_text();
+    const input = document.getElementById(inputId);
+    input.value = text;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    input.focus();
+    showToast(text ? "已从剪贴板粘贴。" : "剪贴板为空。", 3000);
+  } catch (err) {
+    showToast("读取剪贴板失败：" + err.message, 6000);
+  }
 }
 
 async function desktopUnlock() {
@@ -628,8 +649,14 @@ async function backupDesktopVault() {
 
 if (DESKTOP_RUNTIME) {
   showDesktopSetup({ has_vault: false, data_dir: "%LOCALAPPDATA%\\MailHub" });
-  window.addEventListener("pywebviewready", initializeDesktop);
-  if (window.pywebview?.api) initializeDesktop();
+}
+window.addEventListener("pywebviewready", () => {
+  DESKTOP_MODE = true;
+  initializeDesktop();
+});
+if (window.pywebview?.api) {
+  DESKTOP_MODE = true;
+  initializeDesktop();
 }
 
 async function getWorkflowRuns() {
